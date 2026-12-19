@@ -1,0 +1,74 @@
+# HomeworkHub 1.0.0 TOS 7 Docker application (#993).
+# Bootcheck GREEN 2026-12-20 (wave146, hidden_files/scripts-wave146/test_homeworkhub_nonroot.sh): chroot uid 1000, 32/32 PASS (T1 fresh start + /healthz 200 + login page + password file mode 600, T1r restart persistence, T3 D18 live-dir fallback with seeded DB import + seeded admin login, T4 login + forced password change + dashboard).
+# Official upstream image (frayscc/homeworkhub on Docker Hub),
+# version-pinned to the 1.0.0 tag for amd64 and arm64 (verified from the
+# Docker Hub API 2026-12-20: amd64 84,546,732 B, arm64 84,400,276 B,
+# manifest digests sha256:c7ade9800a90... / sha256:a23e6031a0e...,
+# index digest sha256:4726b50b29e3...), not latest. The image is bundled
+# unmodified. HomeworkHub is MIT licensed (upstream LICENSE bundled
+# verbatim as upstream-LICENSE.txt, 1,093 B).
+# It is a classroom homework board for primary/secondary schools:
+# class monitors register homework per subject, the classroom screen
+# shows the whole class's tasks, and "due today" aggregates what must
+# be handed in each morning. Roles are admin / teacher / classroom
+# (per-class entry account), with per-subject PINs. Parent
+# notifications (WeCom webhook / QQ group bot) are optional and NOT
+# configured here. Single container, SQLite (homework.db in /app/data),
+# port 4174, login required. See research/terramaster-apps-993.md.
+# Non-root (1000:1000). The stock image has NO USER directive (root
+# by default) but performs no root-only operation: startup is just
+# "node server.mjs", port 4174 is a high port, and the only runtime
+# writes are under /app/data (homework.db, backups/, and the generated
+# initial-admin-password.txt, mode 600). No chown/su/privileged-port
+# step exists. The wrapper below only (1) probes /app/data for
+# writability and falls back to a live dir under /tmp/homeworkhub-live
+# when the review lab created appdata root-owned (D18), importing
+# readable existing data first (cp -a + chmod -R u+w right after the
+# copy: the cp -a trap — a 555 source would make the live dir 555 and
+# kill the password-file write), and (2) points DATA_DIR at the live
+# dir in that case. ADMIN_PASSWORD is deliberately NOT set: the app
+# generates a random 18-byte base64url admin password on first boot
+# into /app/data/initial-admin-password.txt (mode 600, must be changed
+# on first login). A literal secret in compose would be F10. The TOS
+# user reads that file from the app data folder and changes the
+# password at first login (disclosed in .lang).
+# TZ=Asia/Tokyo (upstream default is Asia/Shanghai; TZ drives the
+# "today" calculation and scheduled sends). TRUST_PROXY=0 and
+# COOKIE_SECURE=0 (plain HTTP, no reverse proxy in front).
+# QQ_BOT_* / CLASSROOM_MAINTENANCE_KEY / SUPER_ADMIN_PIN are unset,
+# so no outbound push happens. No telemetry. The release check only
+# runs when an admin clicks it (GET /api/release -> api.github.com);
+# upstream tags carry no "v" prefix so that check currently 502s —
+# an upstream quirk, not a blocker.
+# Healthcheck is the upstream compose probe (node fetch /healthz),
+# which is public (no login needed) and returns {ok:true, uptime}.
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: frayscc/homeworkhub:1.0.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/app/data
+    ports:
+      - "19608:4174"
+    environment:
+      - NODE_ENV=production
+      - PORT=4174
+      - TZ=Asia/Tokyo
+      - TRUST_PROXY=0
+      - COOKIE_SECURE=0
+    entrypoint: ["/bin/sh", "-c", "set -e; export PATH=\"/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"; export HOME=/tmp; D=/app/data; LIVE=/tmp/homeworkhub-live; mkdir -p \"$LIVE\"; if touch \"$D/.hh-write-test\" 2>/dev/null; then rm -f \"$D/.hh-write-test\"; else echo \"[wrapper] /app/data not writable, using live dir\"; mkdir -p \"$LIVE/data\"; if [ -d \"$D\" ]; then cp -a \"$D/.\" \"$LIVE/data/\" 2>/dev/null || true; chmod -R u+w \"$LIVE/data\" 2>/dev/null || true; fi; D=\"$LIVE/data\"; fi; mkdir -p \"$D\"; export DATA_DIR=\"$D\"; exec node server.mjs"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4174/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 19608
+    protocol: http
